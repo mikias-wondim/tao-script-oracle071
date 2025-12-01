@@ -100,7 +100,11 @@ class DailyTaoReporter:
 
     def _get_accounting_endpoint(self) -> str:
         """Get the accounting API endpoint URL."""
-        return f"{TAOSTATS_BASE_URL.rstrip('/')}/accounting/v1"
+        return f"{TAOSTATS_BASE_URL.rstrip('/')}/accounting/tax/v1"
+    
+    def _get_staking_endpoint(self) -> str:
+        """Get the Stake Balance API endpoint URL."""
+        return f"{TAOSTATS_BASE_URL.rstrip('/')}/dtao/stake_balance/latest/v1"
 
     def _get_date_range(self) -> tuple[Optional[str], Optional[str], Optional[date], date]:
         """Calculate date range for earnings query.
@@ -144,6 +148,131 @@ class DailyTaoReporter:
         except json.JSONDecodeError as exc:
             raise RuntimeError(f"Invalid JSON response from API: {exc}") from exc
 
+    def fetch_earnings(self) -> List[MinerEarning]:
+        """Fetch TAO earnings for configured miner addresses.
+
+        Returns:
+            List of MinerEarning objects
+        """
+        date_start_str, date_end_str, _, _ = self._get_date_range()
+        earnings: List[MinerEarning] = []
+
+        for coldkey in MINER_ADDRESSES.split(","):
+            coldkey = coldkey.strip()
+            if not coldkey:
+                continue
+
+            params = {
+                "token": "TAO",
+                "coldkey": coldkey,
+            }
+
+            if date_start_str and date_end_str:
+                params["date_start"] = date_start_str
+                params["date_end"] = date_end_str
+
+            url = f"{self._get_accounting_endpoint()}?{urllib.parse.urlencode(params)}"
+            response = self._make_api_request(url)
+
+            items = response.get("data", [])
+
+            # The API returns earnings inside "daily_income"
+            total_tao = 0.0
+            for item in items:
+                income = item.get("daily_income")
+                if income is not None:
+                    try:
+                        total_tao += float(income)
+                    except (ValueError, TypeError):
+                        pass
+
+            if total_tao > 0:
+                earnings.append(
+                    MinerEarning(
+                        coldkey=coldkey,
+                        amount_tao=total_tao
+                    )
+                )
+
+        return earnings
+
+    def fetch_alpha_rewards(self) -> List[AlphaStakeBalance]:
+        """Fetch alpha staked balances filtered by configured coldkeys."""
+
+        balances: List[AlphaStakeBalance] = []
+
+        for coldkey in MINER_ADDRESSES.split(","):
+            coldkey = coldkey.strip()
+            if not coldkey:
+                continue
+
+            params = {"coldkey": coldkey}
+            url = f"{self._get_staking_endpoint()}?{urllib.parse.urlencode(params)}"
+
+            response = self._make_api_request(url)
+            items = response.get("data", [])
+
+            for item in items:
+                try:
+                    balances.append(
+                        AlphaStakeBalance(
+                            netuid=int(item.get("netuid")),
+                            balance_rao=item.get("balance", "0"),
+                            balance_as_tao=item.get("balance_as_tao", "0"),
+                            hotkey_name=item.get("hotkey_name"),
+                        )
+                    )
+                except Exception:
+                    continue
+
+        return balances
+
+    def fetch_earned_tao(self, coldkeys: str, days: int) -> float:
+        """
+        Fetch total TAO earned across multiple coldkeys for a custom time range.
+
+        Args:
+            coldkeys: comma-separated string of coldkey addresses
+            days: number of days to look back from today
+
+        Returns:
+            Total TAO earned as float
+        """
+        if days <= 0:
+            return 0.0
+
+        today_utc = datetime.now(timezone.utc).date()
+        start_date = today_utc - timedelta(days=days)
+
+        date_start_str = start_date.strftime("%Y-%m-%d")
+        date_end_str = today_utc.strftime("%Y-%m-%d")
+
+        total_tao = 0.0
+
+        for coldkey in coldkeys.split(","):
+            coldkey = coldkey.strip()
+            if not coldkey:
+                continue
+
+            params = {
+                "token": "TAO",
+                "coldkey": coldkey,
+                "date_start": date_start_str,
+                "date_end": date_end_str,
+            }
+
+            url = f"{self._get_accounting_endpoint()}?{urllib.parse.urlencode(params)}"
+            response = self._make_api_request(url)
+            items = response.get("data", [])
+
+            for item in items:
+                income = item.get("daily_income")
+                try:
+                    total_tao += float(income)
+                except (ValueError, TypeError):
+                    pass
+
+        return total_tao
 
     def build_message(
         self, 

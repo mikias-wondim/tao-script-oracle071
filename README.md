@@ -117,4 +117,3 @@ For true 2-minute intervals, use a cron job on your server:
 
 - Python 3.9+
 - `python-dotenv` (optional, for `.env` file support)
-
